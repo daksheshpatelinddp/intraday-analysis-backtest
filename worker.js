@@ -44,21 +44,29 @@ async function universe(name) {
   return { symbols, sec };
 }
 
-async function bars(sym) {
-  try {
-    const r = await fetch("https://query1.finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(sym) + ".NS?interval=5m&range=55d", { headers: { "User-Agent": UA, "Accept": "application/json" } });
-    if (!r.ok) return null;
-    const c = ((await r.json()).chart || {}).result;
-    if (!c || !c[0]) return null;
-    const ts = c[0].timestamp || [], q = ((c[0].indicators || {}).quote || [{}])[0];
-    const out = { t: [], o: [], h: [], l: [], c: [], v: [] };
-    const rd = (x) => Math.round(x * 100) / 100;
-    ts.forEach((t, i) => {
-      if (q.close[i] == null || q.open[i] == null || q.high[i] == null || q.low[i] == null) return;
-      out.t.push(t); out.o.push(rd(q.open[i])); out.h.push(rd(q.high[i])); out.l.push(rd(q.low[i])); out.c.push(rd(q.close[i])); out.v.push(q.volume[i] || 0);
-    });
-    return out.t.length ? out : null;
-  } catch (e) { return null; }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function bars(sym, info) {
+  for (const host of ["query1", "query2"]) {
+    for (let a = 0; a < 2; a++) {
+      try {
+        const r = await fetch("https://" + host + ".finance.yahoo.com/v8/finance/chart/" + encodeURIComponent(sym) + ".NS?interval=5m&range=55d", { headers: { "User-Agent": UA, "Accept": "application/json" } });
+        if (r.status === 429 || r.status >= 500) { info.e = sym + ": Yahoo " + r.status; await sleep(500 * (a + 1)); continue; }
+        if (!r.ok) { info.e = sym + ": Yahoo " + r.status; break; }
+        const c = ((await r.json()).chart || {}).result;
+        if (!c || !c[0]) { info.e = sym + ": no data for this symbol"; return null; }
+        const ts = c[0].timestamp || [], q = ((c[0].indicators || {}).quote || [{}])[0];
+        const out = { t: [], o: [], h: [], l: [], c: [], v: [] };
+        const rd = (x) => Math.round(x * 100) / 100;
+        ts.forEach((t, i) => {
+          if (q.close[i] == null || q.open[i] == null || q.high[i] == null || q.low[i] == null) return;
+          out.t.push(t); out.o.push(rd(q.open[i])); out.h.push(rd(q.high[i])); out.l.push(rd(q.low[i])); out.c.push(rd(q.close[i])); out.v.push(q.volume[i] || 0);
+        });
+        if (!out.t.length) { info.e = sym + ": empty candle list"; return null; }
+        return out;
+      } catch (e) { info.e = sym + ": " + String(e.message || e); }
+    }
+  }
+  return null;
 }
 
 async function serve(req, ctx, ttl, build) {
@@ -86,10 +94,10 @@ export default {
       const syms = (url.searchParams.get("symbols") || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 15);
       if (!syms.length) return new Response(JSON.stringify({ error: "symbols missing" }), { status: 400, headers: CORS });
       return serve(req, ctx, 3600, async () => {
-        const data = {};
-        await Promise.all(syms.map(async (s) => { data[s] = await bars(s); }));
-        if (!Object.values(data).some(Boolean)) throw new Error("Yahoo returned no data (blocked or unavailable)");
-        return { ts: new Date().toISOString(), data };
+        const data = {}, info = {};
+        for (let i = 0; i < syms.length; i += 5) await Promise.all(syms.slice(i, i + 5).map(async (s) => { data[s] = await bars(s, info); }));
+        if (!Object.values(data).some(Boolean)) throw new Error("Yahoo returned no data (" + (info.e || "blocked or unavailable") + ")");
+        return { ts: new Date().toISOString(), data, note: info.e || "" };
       });
     }
     return new Response(JSON.stringify({ ok: true, use: ["/api/universe?name=fno", "/api/bars?symbols=INFY,TCS"] }), { headers: CORS });

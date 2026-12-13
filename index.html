@@ -106,11 +106,11 @@ try{status("Loading the stock list…",2);
 if(u=="custom"){syms=$("cs").value.split(/[ ,\n]+/).map(function(x){return x.trim().toUpperCase()}).filter(Boolean)}else{var j=await jget("/api/universe?name="+u);syms=j.symbols;sec=j.sec||{}}
 syms=syms.slice(0,+$("mx").value||250);SYMS=syms;SEC=sec;DATA={};DB=await idb();var need=[];
 for(var i=0;i<syms.length;i++){var c=await dbget(syms[i]);if(c&&Date.now()-c.at<43200000&&c.raw){DATA[syms[i]]=ingest(c.raw)}else need.push(syms[i])}
-var done=syms.length-need.length,batches=[];for(var b=0;b<need.length;b+=15)batches.push(need.slice(b,b+15));
+var done=syms.length-need.length,batches=[];for(var b=0;b<need.length;b+=15)batches.push(need.slice(b,b+10));
 status("Loaded "+done+" of "+syms.length+" from this browser. Fetching "+need.length+" more…",5);
-var run=async function(bt){var j2=await jget("/api/bars?symbols="+encodeURIComponent(bt.join(",")));bt.forEach(function(s){var r=j2.data[s];if(r){DATA[s]=ingest(r);dbput(s,{at:Date.now(),raw:r})}done++});status("Loaded "+done+" of "+syms.length+" stocks…",5+90*done/syms.length)};
-for(var q=0;q<batches.length;q+=2){await Promise.all(batches.slice(q,q+2).map(run))}
-var got=Object.keys(DATA).length;if(!got)throw new Error("No data came back");fillDates();status("Ready: "+got+" stocks, "+DAYS.length+" trading days ("+dstr(DAYS[0])+" to "+dstr(DAYS[DAYS.length-1])+"). "+(got<syms.length?(syms.length-got)+" stocks had no data and were skipped.":""),100)}
+var bad=0,lastErr="";var run=async function(bt){try{var j2=await jget("/api/bars?symbols="+encodeURIComponent(bt.join(",")));bt.forEach(function(s){var r=j2.data[s];if(r){DATA[s]=ingest(r);dbput(s,{at:Date.now(),raw:r})}else bad++;done++});if(j2.note)lastErr=j2.note}catch(e){bad+=bt.length;done+=bt.length;lastErr=e.message}status("Loaded "+done+" of "+syms.length+" stocks…",5+90*done/syms.length)};
+for(var q=0;q<batches.length;q++){await run(batches[q])}
+var got=Object.keys(DATA).length;if(!got)throw new Error(lastErr||"No data came back");fillDates();status("Ready: "+got+" stocks, "+DAYS.length+" trading days ("+dstr(DAYS[0])+" to "+dstr(DAYS[DAYS.length-1])+"). "+(got<syms.length?(syms.length-got)+" stocks had no data and were skipped"+(lastErr?" ("+lastErr+")":"")+".":""),100)}
 catch(e){status("Could not load: "+e.message,0)}$("ld").disabled=false}
 function sumv(d,a,b){return d.cs[b]-(a>0?d.cs[a-1]:0)}
 function rvol(S,di,k,w){var d=S.days[S.order[di]];if(k-w+1<0)return null;var cur=sumv(d,k-w+1,k),xs=[];
