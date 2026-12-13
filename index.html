@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Intraday backtest</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f4f6f8;--pn:#fff;--tx:#12161c;--mu:#64707f;--bd:#dde2e8;--up:#0b8a4b;--dn:#cf3434;--upb:#dff4e8;--dnb:#fbe3e3;--ac:#1f4fd1;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1217;--pn:#161c24;--tx:#e8ecf1;--mu:#8b97a6;--bd:#26303b;--up:#35c27a;--dn:#ef6b6b;--upb:#12362a;--dnb:#3d1d21;--ac:#7aa2ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.4 "IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+header{padding:14px 16px 4px}h1{font-size:20px;margin:0;font-weight:600}
+.mu{color:var(--mu);font-size:12px}
+.panel{margin:8px 16px;background:var(--pn);border:1px solid var(--bd);border-radius:8px;padding:12px}
+h2{font-size:13px;margin:0 0 8px}
+.fr{display:flex;flex-wrap:wrap;gap:10px}
+.fr label{display:flex;flex-direction:column;font-size:12px;color:var(--mu);gap:3px}
+.fr input,.fr select,.fr textarea{font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;width:140px}
+.fr label.ck{flex-direction:row;align-items:center;gap:6px;padding-top:16px}.fr label.ck input{width:auto}
+button{font:inherit;color:var(--tx);background:var(--pn);border:1px solid var(--bd);border-radius:16px;padding:6px 14px;cursor:pointer}
+button.go{background:var(--ac);border-color:var(--ac);color:#fff}
+.tabs{display:flex;gap:8px;padding:4px 16px}
+.tabs button[aria-pressed="true"]{background:var(--ac);border-color:var(--ac);color:#fff}
+:focus-visible{outline:2px solid var(--ac);outline-offset:1px}
+.tw{overflow-x:auto}
+table{border-collapse:collapse;width:100%;min-width:700px}
+th,td{padding:6px 9px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--bd);font-variant-numeric:tabular-nums}
+th:first-child,td:first-child,.l{text-align:left}
+th{color:var(--mu);font-size:12px;font-weight:600}
+.up{color:var(--up)}.dn{color:var(--dn)}
+.t.up{background:var(--upb)}.t.dn{background:var(--dnb)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px}
+.cards div{border:1px solid var(--bd);border-radius:6px;padding:8px 10px}.cards small{display:block;color:var(--mu);font-size:11px}.cards b{font-size:16px}
+.bar{height:8px;background:var(--bd);border-radius:4px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;background:var(--ac);width:0}
+</style></head><body>
+<header><h1>Intraday backtest</h1><div class="mu">Replays your scanner on past days using Yahoo 5-minute data (about the last 40 trading days).</div></header>
+
+<div class="panel"><h2>1. Load data</h2>
+<div class="fr">
+<label>Universe<select id="uni"><option value="fno">F&amp;O stocks</option><option value="nifty50">Nifty 50</option><option value="nifty100">Nifty 100</option><option value="nifty500">Nifty 500 (slow)</option><option value="custom">My own list</option></select></label>
+<label id="cl" style="display:none">Symbols, comma separated<textarea id="cs" rows="2" style="width:260px">INFY,TCS,SBIN,RELIANCE,HDFCBANK</textarea></label>
+<label>Max stocks<input id="mx" type="number" value="250"></label>
+<div style="align-self:flex-end"><button class="go" id="ld">Load data</button></div>
+</div>
+<div class="bar"><i id="pg"></i></div><div class="mu" id="st" style="margin-top:4px">Nothing loaded yet. Loaded data is kept in this browser for 12 hours.</div></div>
+
+<div class="panel"><h2>2. Trade settings (used in both replay and backtest)</h2>
+<div class="fr">
+<label>Stop loss<select id="sm"><option value="pct">Fixed % of entry</option><option value="swing">Last 30 min swing</option></select></label>
+<label>Stop % (fixed)<input id="sp" type="number" step="0.1" value="0.5"></label>
+<label>Reward : risk (1 :)<input id="rr" type="number" step="0.5" value="2"></label>
+<label>Costs, % of entry<input id="cp" type="number" step="0.01" value="0.04"></label>
+<label>Capital (Rs)<input id="cap" type="number" value="100000"></label>
+<label class="ck"><input id="dl" type="checkbox" checked>Mimic Yahoo 15 min delay</label>
+</div>
+<div class="mu" style="margin-top:6px">Risk per day 1% of capital, per trade 0.5%. Entry is at the open of the 5-minute bar starting at the scan time. If stop and target are both touched in one bar, the stop is counted first. Open trades are closed at 15:15.</div></div>
+
+<div class="tabs"><button data-v="rp" aria-pressed="true">Replay one moment</button><button data-v="bt" aria-pressed="false">Backtest many days</button></div>
+
+<div class="panel" id="rp"><h2>Replay</h2>
+<div class="fr"><label>Date<select id="rd"></select></label><label>Scan time<input id="rt" type="time" step="300" value="09:35"></label>
+<div style="align-self:flex-end"><button class="go" id="rrun">Show scanner at that moment</button></div></div>
+<div id="rout" style="margin-top:10px"></div></div>
+
+<div class="panel" id="bt" style="display:none"><h2>Backtest</h2>
+<div class="fr">
+<label>From<select id="bf"></select></label><label>To<select id="bto"></select></label>
+<label>Scan time<input id="bt1" type="time" step="300" value="09:35"></label>
+<label>Rank by<select id="bm"><option value="r15">RVol 15m</option><option value="r5">RVol 5m</option><option value="r30">RVol 30m</option><option value="r60">RVol 1H</option><option value="rd">RVol day</option></select></label>
+<label>Min RVol<input id="bv" type="number" step="0.1" value="1.5"></label>
+<label>Min move vs prev close %<input id="bc" type="number" step="0.1" value="0.5"></label>
+<label>Max trades per day<input id="bn" type="number" value="2"></label>
+<label>Sector rule: top/bottom K (0 off)<input id="bk" type="number" value="3"></label>
+<label>Direction<select id="bd"><option value="both">Long and short</option><option value="long">Long only</option><option value="short">Short only</option></select></label>
+<label class="ck"><input id="bcf" type="checkbox" checked>All trends must agree</label>
+<div style="align-self:flex-end"><button class="go" id="brun">Run backtest</button></div>
+</div>
+<div id="bout" style="margin-top:10px"></div></div>
+<div class="panel mu">Method: trends use the last close against the close 5 min, 15 min, 1 hour and 3 hours earlier (3m and 1m trends need 1-minute data, which Yahoo keeps for only about 7 days). RVol compares the latest 5, 15, 30 or 60 minutes (or the whole day so far) with the same window on the previous 20 sessions. Yahoo prices can differ slightly from NSE. This is a study tool, not advice.</div>
+
+<script>
+var API="https://intraday-backtest.daksheshpatelin.workers.dev";
+var DATA={},SEC={},SYMS=[],DAYS=[],CUR=null;
+function $(i){return document.getElementById(i)}
+function esc(t){return String(t).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+function dstr(k){return new Date(k*86400000).toISOString().slice(0,10)}
+function hm(td){return String(Math.floor(td/3600)).padStart(2,"0")+":"+String(Math.floor(td%3600/60)).padStart(2,"0")}
+function p2(v){return v==null?"–":(v>0?"+":"")+v.toFixed(2)+"%"}
+function cl(v){return v==null?"":v>=0?"up":"dn"}
+function f2(v){return Number(v).toLocaleString("en-IN",{minimumFractionDigits:2,maximumFractionDigits:2})}
+function tc(v){return'<td class="t '+cl(v)+'">'+p2(v)+"</td>"}
+function rvc(v){return'<td class="'+(v>=2?"up":"")+'">'+(v==null?"–":"<b>"+v.toFixed(2)+"x</b>")+"</td>"}
+async function jget(u){var r=await fetch(API+u);var j=await r.json();if(!r.ok||j.error)throw new Error(j.error||("status "+r.status));return j}
+function status(t,pct){$("st").textContent=t;if(pct!=null)$("pg").style.width=pct+"%"}
+var DB=null;
+function idb(){return new Promise(function(res){try{var r=indexedDB.open("bt1",1);r.onupgradeneeded=function(){r.result.createObjectStore("b")};r.onsuccess=function(){res(r.result)};r.onerror=function(){res(null)}}catch(e){res(null)}})}
+function dbget(k){return new Promise(function(res){if(!DB)return res(null);try{var q=DB.transaction("b").objectStore("b").get(k);q.onsuccess=function(){res(q.result||null)};q.onerror=function(){res(null)}}catch(e){res(null)}})}
+function dbput(k,v){if(!DB)return;try{DB.transaction("b","readwrite").objectStore("b").put(v,k)}catch(e){}}
+function ingest(raw){var days={},order=[];
+for(var i=0;i<raw.t.length;i++){var t=raw.t[i],td=(t+19800)%86400;if(td<33300||td>=55800)continue;var k=Math.floor((t+19800)/86400);
+if(!days[k]){days[k]={t:[],o:[],h:[],l:[],c:[],v:[],cs:[]};order.push(k)}var d=days[k];d.t.push(td);d.o.push(raw.o[i]);d.h.push(raw.h[i]);d.l.push(raw.l[i]);d.c.push(raw.c[i]);d.v.push(raw.v[i]);d.cs.push((d.cs.length?d.cs[d.cs.length-1]:0)+raw.v[i])}
+order.sort(function(a,b){return a-b});var pos={};order.forEach(function(k,i){pos[k]=i});return{days:days,order:order,pos:pos}}
+function fillDates(){var cnt={};Object.keys(DATA).forEach(function(s){DATA[s].order.forEach(function(k){cnt[k]=(cnt[k]||0)+1})});var n=Object.keys(DATA).length;
+DAYS=Object.keys(cnt).map(Number).filter(function(k){return cnt[k]>=n*.5}).sort(function(a,b){return a-b});
+var o=DAYS.map(function(k){return'<option value="'+k+'">'+dstr(k)+"</option>"}).join("");$("rd").innerHTML=DAYS.slice().reverse().map(function(k){return'<option value="'+k+'">'+dstr(k)+"</option>"}).join("");$("bf").innerHTML=o;$("bto").innerHTML=o;
+if(DAYS.length){$("bf").value=DAYS[Math.min(1,DAYS.length-1)];$("bto").value=DAYS[DAYS.length-1]}}
+async function loadData(){var u=$("uni").value,syms,sec={};$("ld").disabled=true;
+try{status("Loading the stock list…",2);
+if(u=="custom"){syms=$("cs").value.split(/[ ,\n]+/).map(function(x){return x.trim().toUpperCase()}).filter(Boolean)}else{var j=await jget("/api/universe?name="+u);syms=j.symbols;sec=j.sec||{}}
+syms=syms.slice(0,+$("mx").value||250);SYMS=syms;SEC=sec;DATA={};DB=await idb();var need=[];
+for(var i=0;i<syms.length;i++){var c=await dbget(syms[i]);if(c&&Date.now()-c.at<43200000&&c.raw){DATA[syms[i]]=ingest(c.raw)}else need.push(syms[i])}
+var done=syms.length-need.length,batches=[];for(var b=0;b<need.length;b+=15)batches.push(need.slice(b,b+15));
+status("Loaded "+done+" of "+syms.length+" from this browser. Fetching "+need.length+" more…",5);
+var run=async function(bt){var j2=await jget("/api/bars?symbols="+encodeURIComponent(bt.join(",")));bt.forEach(function(s){var r=j2.data[s];if(r){DATA[s]=ingest(r);dbput(s,{at:Date.now(),raw:r})}done++});status("Loaded "+done+" of "+syms.length+" stocks…",5+90*done/syms.length)};
+for(var q=0;q<batches.length;q+=2){await Promise.all(batches.slice(q,q+2).map(run))}
+var got=Object.keys(DATA).length;if(!got)throw new Error("No data came back");fillDates();status("Ready: "+got+" stocks, "+DAYS.length+" trading days ("+dstr(DAYS[0])+" to "+dstr(DAYS[DAYS.length-1])+"). "+(got<syms.length?(syms.length-got)+" stocks had no data and were skipped.":""),100)}
+catch(e){status("Could not load: "+e.message,0)}$("ld").disabled=false}
+function sumv(d,a,b){return d.cs[b]-(a>0?d.cs[a-1]:0)}
+function rvol(S,di,k,w){var d=S.days[S.order[di]];if(k-w+1<0)return null;var cur=sumv(d,k-w+1,k),xs=[];
+for(var q=Math.max(0,di-20);q<di;q++){var p=S.days[S.order[q]];if(p.v.length>k&&p.t[k]==33300+300*k)xs.push(sumv(p,k-w+1,k))}
+if(xs.length<5)return null;var a=xs.reduce(function(x,y){return x+y},0)/xs.length;return a>0?cur/a:null}
+function metrics(sym,dk,tScan,delay){var S=DATA[sym];if(!S)return null;var di=S.pos[dk];if(di==null||di<1)return null;var d=S.days[dk],p=S.days[S.order[di-1]];
+var ei=Math.round((tScan-33300)/300),k=Math.floor((tScan-(delay?900:0)-33300)/300)-1;
+if(k<0||ei>=d.t.length||d.t[ei]!=33300+300*ei||d.t[k]!=33300+300*k)return null;
+var pc=p.c[p.c.length-1],px=d.c[k],tr=function(n){return k-n>=0?(px/d.c[k-n]-1)*100:null};
+var m={sym:sym,sec:SEC[sym]||"Other",px:px,chg:(px/pc-1)*100,fo:(px/d.o[0]-1)*100,t5:tr(1),t15:tr(3),t1h:tr(12),t3h:tr(36),r5:rvol(S,di,k,1),r15:rvol(S,di,k,3),r30:rvol(S,di,k,6),r60:rvol(S,di,k,12),rd:rvol(S,di,k,k+1),di:di,k:k,ei:ei};
+var dir=m.chg>=0?1:-1,t=[m.t3h,m.t1h,m.t15,m.t5].filter(function(x){return x!=null});m.av=t.length;m.ag=t.filter(function(x){return x*dir>0}).length;return m}
+function sim(m,dir){var S=DATA[m.sym],d=S.days[S.order[m.di]],ei=m.ei,en=d.o[ei],sm=$("sm").value,rr=+$("rr").value||2,cp=+$("cp").value||0,risk;
+if(sm=="swing"){var a=Math.max(0,ei-6),lo=Math.min.apply(null,d.l.slice(a,ei)),hi=Math.max.apply(null,d.h.slice(a,ei));risk=dir>0?en-lo:hi-en;risk=Math.min(Math.max(risk,en*.002),en*.02)}else risk=en*(+$("sp").value||.5)/100;
+var stop=dir>0?en-risk:en+risk,tg=dir>0?en+rr*risk:en-rr*risk,last=Math.min(d.t.length-1,71),ex=null,res=null,j;
+for(j=ei;j<=last;j++){if(dir>0){if(d.l[j]<=stop){ex=stop;res="Stop";break}if(d.h[j]>=tg){ex=tg;res="Target";break}}else{if(d.h[j]>=stop){ex=stop;res="Stop";break}if(d.l[j]<=tg){ex=tg;res="Target";break}}}
+if(!res){j=last;ex=d.c[last];res="Time"}
+var R=(ex-en)*dir/risk-(cp/100*en)/risk,cap=+$("cap").value||0,q=cap?Math.floor(cap*.005/risk):0;
+return{en:en,stop:stop,tg:tg,ex:ex,res:res,R:R,risk:risk,q:q,pnl:q*(ex-en)*dir-q*en*cp/100,xt:d.t[j],et:d.t[ei]}}
+function sectors(M){var g={};M.forEach(function(m){if(m.sec!="Other")(g[m.sec]=g[m.sec]||[]).push(m.chg)});
+return Object.keys(g).filter(function(k){return g[k].length>=3}).map(function(k){return{n:k,v:g[k].reduce(function(a,b){return a+b},0)/g[k].length,c:g[k].length}}).sort(function(a,b){return b.v-a.v})}
+function scan(dk,tScan){var delay=$("dl").checked,M=[];SYMS.forEach(function(s){var m=metrics(s,dk,tScan,delay);if(m)M.push(m)});return M}
+function tod(id){var v=$(id).value.split(":");return Math.max(33300+300,Math.min(52200,(+v[0])*3600+(+v[1])*60))}
+function replay(){if(!DAYS.length){$("rout").textContent="Load data first.";return}var dk=+$("rd").value,t=tod("rt"),M=scan(dk,t);
+if(!M.length){$("rout").textContent="No data for that date and time. With the 15 minute delay switched on, the first bar (9:15 to 9:20) is only available from 09:35.";return}
+var up=M.filter(function(m){return m.chg>0}).length,dn=M.filter(function(m){return m.chg<0}).length,sc=sectors(M);
+M.sort(function(a,b){return (b.r15==null?-1:b.r15)-(a.r15==null?-1:a.r15)});
+var h='<div class="cards"><div><small>Date and scan time</small><b>'+dstr(dk)+" "+hm(t)+'</b></div><div><small>Advancing / declining</small><b><span class="up">'+up+'</span> / <span class="dn">'+dn+'</span></b></div><div><small>Best sector</small><b>'+(sc[0]?esc(sc[0].n)+" "+p2(sc[0].v):"–")+'</b></div><div><small>Weakest sector</small><b>'+(sc.length?esc(sc[sc.length-1].n)+" "+p2(sc[sc.length-1].v):"–")+"</b></div></div>";
+h+='<div class="tw"><table><thead><tr><th>Stock</th><th class="l">Sector</th><th>Price</th><th>vs prev close</th><th>vs open</th><th>3H</th><th>1H</th><th>15m</th><th>5m</th><th>Agree</th><th>RVol 5m</th><th>15m</th><th>30m</th><th>1H</th><th>Day</th><th class="l">What happened next</th></tr></thead><tbody>'+M.slice(0,80).map(function(m){var dir=m.chg>=0?1:-1,s=sim(m,dir);
+return"<tr><td><b>"+esc(m.sym)+'</b></td><td class="l">'+esc(m.sec)+"</td><td>"+f2(m.px)+"</td>"+tc(m.chg)+tc(m.fo)+tc(m.t3h)+tc(m.t1h)+tc(m.t15)+tc(m.t5)+'<td class="'+(dir>0?"up":"dn")+'">'+(dir>0?"▲ ":"▼ ")+m.ag+"/"+m.av+"</td>"+rvc(m.r5)+rvc(m.r15)+rvc(m.r30)+rvc(m.r60)+rvc(m.rd)+'<td class="l"><span class="'+(s.R>0?"up":"dn")+'">'+(dir>0?"Long ":"Short ")+s.res+" "+(s.R>0?"+":"")+s.R.toFixed(2)+"R</span> <span class=\"mu\">at "+hm(s.xt)+"</span></td></tr>"}).join("")+"</tbody></table></div><div class=\"mu\" style=\"margin-top:6px\">Top 80 stocks by RVol 15m. “What happened next” follows each stock in the direction of its move, using the trade settings above.</div>";
+$("rout").innerHTML=h}
+function backtest(){if(!DAYS.length){$("bout").textContent="Load data first.";return}
+var f=+$("bf").value,to=+$("bto").value,t=tod("bt1"),key=$("bm").value,minV=+$("bv").value||0,minC=+$("bc").value||0,N=+$("bn").value||2,K=+$("bk").value||0,dirs=$("bd").value,all=$("bcf").checked,trades=[],perDay=[];
+DAYS.filter(function(k){return k>=f&&k<=to}).forEach(function(dk){var M=scan(dk,t);if(!M.length)return;var sc=sectors(M),top={},bot={};
+if(K>0){sc.slice(0,K).forEach(function(x){top[x.n]=1});sc.slice(-K).forEach(function(x){bot[x.n]=1})}
+var C=M.filter(function(m){var dir=m.chg>=0?1:-1;if(Math.abs(m.chg)<minC)return false;if(dirs=="long"&&dir<0||dirs=="short"&&dir>0)return false;if(m[key]==null||m[key]<minV)return false;
+if(all&&(m.av<2||m.ag<m.av))return false;if(K>0){if(dir>0&&!top[m.sec])return false;if(dir<0&&!bot[m.sec])return false}return true});
+C.sort(function(a,b){return b[key]-a[key]});var pk=C.slice(0,N);
+perDay.push({d:dk,n:M.length,c:C.length,k:pk.length,best:sc[0]?sc[0].n:"–"});
+pk.forEach(function(m){var dir=m.chg>=0?1:-1,s=sim(m,dir);trades.push({d:dk,sym:m.sym,sec:m.sec,dir:dir,rv:m[key],chg:m.chg,s:s})})});
+CUR=trades;var h="";
+if(!trades.length){$("bout").innerHTML="No trades matched these filters. Try a lower Min RVol, lower Min move, or switch off the sector rule.";return}
+var n=trades.length,w=trades.filter(function(x){return x.s.R>0}),R=trades.map(function(x){return x.s.R}),tot=R.reduce(function(a,b){return a+b},0),gw=w.reduce(function(a,x){return a+x.s.R},0),gl=-trades.filter(function(x){return x.s.R<=0}).reduce(function(a,x){return a+x.s.R},0),pnl=trades.reduce(function(a,x){return a+x.s.pnl},0);
+var eq=[0],pk2=0,dd=0;R.forEach(function(r,i){eq.push(eq[i]+r);pk2=Math.max(pk2,eq[i+1]);dd=Math.max(dd,pk2-eq[i+1])});
+var cnt=function(x){return trades.filter(function(y){return y.s.res==x}).length};
+h+='<div class="cards"><div><small>Trades</small><b>'+n+'</b></div><div><small>Win rate</small><b>'+(w.length*100/n).toFixed(0)+'%</b></div><div><small>Average R</small><b class="'+cl(tot)+'">'+(tot/n).toFixed(2)+'</b></div><div><small>Total R</small><b class="'+cl(tot)+'">'+tot.toFixed(1)+'</b></div><div><small>Profit factor</small><b>'+(gl>0?(gw/gl).toFixed(2):"–")+'</b></div><div><small>Max drawdown (R)</small><b class="dn">'+dd.toFixed(1)+'</b></div><div><small>P&amp;L after costs</small><b class="'+cl(pnl)+'">Rs '+f2(pnl)+'</b></div><div><small>Target / Stop / Time</small><b>'+cnt("Target")+" / "+cnt("Stop")+" / "+cnt("Time")+"</b></div></div>";
+var W=600,H=110,mn=Math.min.apply(null,eq),mx=Math.max.apply(null,eq),sy=function(v){return H-6-(v-mn)/((mx-mn)||1)*(H-12)},pts=eq.map(function(v,i){return(i/(eq.length-1||1)*W).toFixed(1)+","+sy(v).toFixed(1)}).join(" ");
+h+='<div class="mu">Cumulative R by trade</div><svg viewBox="0 0 '+W+" "+H+'" style="width:100%;max-height:130px"><polyline fill="none" stroke="var(--ac)" stroke-width="2" points="'+pts+'"/></svg>';
+h+='<div class="tw"><table><thead><tr><th>Date</th><th>Stock</th><th class="l">Sector</th><th>Side</th><th>RVol</th><th>Move</th><th>Entry</th><th>Stop</th><th>Target</th><th>Exit</th><th class="l">Result</th><th>R</th><th>Qty</th><th>P&amp;L</th></tr></thead><tbody>'+trades.map(function(x){var s=x.s;return"<tr><td>"+dstr(x.d)+"</td><td><b>"+esc(x.sym)+'</b></td><td class="l">'+esc(x.sec)+'</td><td class="'+(x.dir>0?"up":"dn")+'">'+(x.dir>0?"Long":"Short")+"</td><td>"+x.rv.toFixed(1)+"x</td>"+tc(x.chg)+"<td>"+f2(s.en)+"</td><td>"+f2(s.stop)+"</td><td>"+f2(s.tg)+"</td><td>"+f2(s.ex)+' <span class="mu">'+hm(s.xt)+'</span></td><td class="l '+(s.R>0?"up":"dn")+'">'+s.res+"</td><td class=\""+cl(s.R)+'">'+s.R.toFixed(2)+"</td><td>"+s.q+"</td><td class=\""+cl(s.pnl)+'">'+f2(s.pnl)+"</td></tr>"}).join("")+"</tbody></table></div>";
+h+='<p><button id="csv">Download trades as CSV</button></p>';
+h+='<div class="tw"><table><thead><tr><th>Date</th><th>Stocks scanned</th><th>Passed filters</th><th>Trades taken</th><th class="l">Best sector</th></tr></thead><tbody>'+perDay.map(function(x){return"<tr><td>"+dstr(x.d)+"</td><td>"+x.n+"</td><td>"+x.c+"</td><td>"+x.k+'</td><td class="l">'+esc(x.best)+"</td></tr>"}).join("")+"</tbody></table></div>";
+$("bout").innerHTML=h;
+$("csv").onclick=function(){var L=["date,stock,sector,side,rvol,move_pct,entry,stop,target,exit,result,R,qty,pnl"].concat(CUR.map(function(x){var s=x.s;return[dstr(x.d),x.sym,'"'+x.sec+'"',x.dir>0?"Long":"Short",x.rv.toFixed(2),x.chg.toFixed(2),s.en,s.stop.toFixed(2),s.tg.toFixed(2),s.ex.toFixed(2),s.res,s.R.toFixed(2),s.q,s.pnl.toFixed(2)].join(",")}));var a=document.createElement("a");a.href=URL.createObjectURL(new Blob([L.join("\n")],{type:"text/csv"}));a.download="backtest.csv";a.click()}}
+$("ld").onclick=loadData;$("rrun").onclick=replay;$("brun").onclick=backtest;
+$("uni").onchange=function(){$("cl").style.display=$("uni").value=="custom"?"":"none"};
+document.querySelectorAll(".tabs button").forEach(function(b){b.onclick=function(){document.querySelectorAll(".tabs button").forEach(function(x){x.setAttribute("aria-pressed",x==b)});$("rp").style.display=b.dataset.v=="rp"?"":"none";$("bt").style.display=b.dataset.v=="bt"?"":"none"}});
+</script></body></html>
