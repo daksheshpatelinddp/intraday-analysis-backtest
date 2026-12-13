@@ -76,7 +76,7 @@ th{color:var(--mu);font-size:12px;font-weight:600}
 <div class="panel mu">Method: trends use the last close against the close 5 min, 15 min, 1 hour and 3 hours earlier (3m and 1m trends need 1-minute data, which Yahoo keeps for only about 7 days). RVol compares the latest 5, 15, 30 or 60 minutes (or the whole day so far) with the same window on the previous 20 sessions. Yahoo prices can differ slightly from NSE. This is a study tool, not advice.</div>
 
 <script>
-var API="https://intraday-backtest.daksheshpatelin.workers.dev";
+var API="https://intraday-analysis-backtest.daksheshpatelin.workers.dev";
 var DATA={},SEC={},SYMS=[],DAYS=[],CUR=null;
 function $(i){return document.getElementById(i)}
 function esc(t){return String(t).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
