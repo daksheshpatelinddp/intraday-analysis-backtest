@@ -56,6 +56,10 @@ th{color:var(--mu);font-size:12px;font-weight:600;cursor:pointer;user-select:non
 
 <div class="panel" id="rp"><h2>Replay</h2>
 <div class="fr"><label>Date<select id="rd"></select></label><label>Scan time<input id="rt" type="time" step="300" value="09:35"></label>
+<label>Trends<select id="ft"><option value="">Any</option><option value="pos">All positive</option><option value="neg">All negative</option><option value="agree">All agree with the move</option></select></label>
+<label>RVol timeframe<select id="fm"><option value="any">Any timeframe</option><option value="r5">5m</option><option value="r15">15m</option><option value="r30">30m</option><option value="r60">1H</option><option value="rd">Day</option></select></label>
+<label>RVol at least<input id="fv" type="number" step="0.1" placeholder="off"></label>
+<label>Match<select id="fc"><option value="and">Both rules</option><option value="or">Either rule</option></select></label>
 <div style="align-self:flex-end"><button class="go" id="rrun">Show scanner at that moment</button></div></div>
 <div id="rout" style="margin-top:10px"></div></div>
 
@@ -70,6 +74,7 @@ th{color:var(--mu);font-size:12px;font-weight:600;cursor:pointer;user-select:non
 <label>Sector rule: top/bottom K (0 off)<input id="bk" type="number" value="3"></label>
 <label>Direction<select id="bd"><option value="both">Long and short</option><option value="long">Long only</option><option value="short">Short only</option></select></label>
 <label class="ck"><input id="bcf" type="checkbox" checked>All trends must agree</label>
+<label>Trend and RVol rules<select id="bmt"><option value="and">Both must pass</option><option value="or">Either can pass</option></select></label>
 <div style="align-self:flex-end"><button class="go" id="brun">Run backtest</button></div>
 </div>
 <div id="bout" style="margin-top:10px"></div></div>
@@ -93,10 +98,18 @@ var DB=null;
 function idb(){return new Promise(function(res){try{var r=indexedDB.open("bt1",1);r.onupgradeneeded=function(){r.result.createObjectStore("b")};r.onsuccess=function(){res(r.result)};r.onerror=function(){res(null)}}catch(e){res(null)}})}
 function dbget(k){return new Promise(function(res){if(!DB)return res(null);try{var q=DB.transaction("b").objectStore("b").get(k);q.onsuccess=function(){res(q.result||null)};q.onerror=function(){res(null)}}catch(e){res(null)}})}
 function dbput(k,v){if(!DB)return;try{DB.transaction("b","readwrite").objectStore("b").put(v,k)}catch(e){}}
-function ingest(raw){var days={},order=[];
-for(var i=0;i<raw.t.length;i++){var t=raw.t[i],td=(t+19800)%86400;if(td<33300||td>=55800)continue;var k=Math.floor((t+19800)/86400);
-if(!days[k]){days[k]={t:[],o:[],h:[],l:[],c:[],v:[],cs:[]};order.push(k)}var d=days[k];d.t.push(td);d.o.push(raw.o[i]);d.h.push(raw.h[i]);d.l.push(raw.l[i]);d.c.push(raw.c[i]);d.v.push(raw.v[i]);d.cs.push((d.cs.length?d.cs[d.cs.length-1]:0)+raw.v[i])}
-order.sort(function(a,b){return a-b});var pos={};order.forEach(function(k,i){pos[k]=i});return{days:days,order:order,pos:pos}}
+var GAPS=0;
+function ingest(raw){var by={},order=[];
+for(var i=0;i<raw.t.length;i++){var t=raw.t[i],td=(t+19800)%86400;if(td<33300||td>=55800)continue;var k=Math.floor((t+19800)/86400),sl=Math.round((td-33300)/300);if(!by[k]){by[k]=[];order.push(k)}by[k][sl]=i}
+order=order.filter(function(k){return by[k].filter(function(x){return x!==undefined}).length>=50}).sort(function(a,b){return a-b});
+var days={};
+order.forEach(function(k){var d={t:[],o:[],h:[],l:[],c:[],v:[],cs:[]},prev=null,first=null;
+for(var q=0;q<75&&first==null;q++){if(by[k][q]!==undefined)first=raw.o[by[k][q]]}
+for(var sl=0;sl<75;sl++){var ix=by[k][sl],o,h,l,c,v;
+if(ix!==undefined){o=raw.o[ix];h=raw.h[ix];l=raw.l[ix];c=raw.c[ix];v=raw.v[ix];prev=c}else{var pr=prev==null?first:prev;o=h=l=c=pr;v=0;GAPS++}
+d.t.push(33300+300*sl);d.o.push(o);d.h.push(h);d.l.push(l);d.c.push(c);d.v.push(v);d.cs.push((d.cs.length?d.cs[d.cs.length-1]:0)+v)}
+days[k]=d});
+var pos={};order.forEach(function(k,i){pos[k]=i});return{days:days,order:order,pos:pos}}
 function fillDates(){var cnt={};Object.keys(DATA).forEach(function(s){DATA[s].order.forEach(function(k){cnt[k]=(cnt[k]||0)+1})});var n=Object.keys(DATA).length;
 DAYS=Object.keys(cnt).map(Number).filter(function(k){return cnt[k]>=n*.5}).sort(function(a,b){return a-b});
 var o=DAYS.map(function(k){return'<option value="'+k+'">'+dstr(k)+"</option>"}).join("");$("rd").innerHTML=DAYS.slice().reverse().map(function(k){return'<option value="'+k+'">'+dstr(k)+"</option>"}).join("");$("bf").innerHTML=o;$("bto").innerHTML=o;
@@ -104,13 +117,13 @@ if(DAYS.length){$("bf").value=DAYS[Math.min(1,DAYS.length-1)];$("bto").value=DAY
 async function loadData(){var u=$("uni").value,syms,sec={};$("ld").disabled=true;
 try{status("Loading the stock list…",2);
 if(u=="custom"){syms=$("cs").value.split(/[ ,\n]+/).map(function(x){return x.trim().toUpperCase()}).filter(Boolean)}else{var j=await jget("/api/universe?name="+u);syms=j.symbols;sec=j.sec||{}}
-syms=syms.slice(0,+$("mx").value||250);SYMS=syms;SEC=sec;DATA={};DB=await idb();var need=[];
+syms=syms.slice(0,+$("mx").value||250);SYMS=syms;SEC=sec;DATA={};GAPS=0;DB=await idb();var need=[];
 for(var i=0;i<syms.length;i++){var c=await dbget(syms[i]);if(c&&Date.now()-c.at<43200000&&c.raw){DATA[syms[i]]=ingest(c.raw)}else need.push(syms[i])}
 var done=syms.length-need.length,batches=[];for(var b=0;b<need.length;b+=15)batches.push(need.slice(b,b+10));
 status("Loaded "+done+" of "+syms.length+" from this browser. Fetching "+need.length+" more…",5);
 var bad=0,lastErr="";var run=async function(bt){try{var j2=await jget("/api/bars?symbols="+encodeURIComponent(bt.join(",")));bt.forEach(function(s){var r=j2.data[s];if(r){DATA[s]=ingest(r);dbput(s,{at:Date.now(),raw:r})}else bad++;done++});if(j2.note)lastErr=j2.note}catch(e){bad+=bt.length;done+=bt.length;lastErr=e.message}status("Loaded "+done+" of "+syms.length+" stocks…",5+90*done/syms.length)};
 for(var q=0;q<batches.length;q++){await run(batches[q])}
-var got=Object.keys(DATA).length;if(!got)throw new Error(lastErr||"No data came back");fillDates();status("Ready: "+got+" stocks, "+DAYS.length+" trading days ("+dstr(DAYS[0])+" to "+dstr(DAYS[DAYS.length-1])+"). "+(got<syms.length?(syms.length-got)+" stocks had no data and were skipped"+(lastErr?" ("+lastErr+")":"")+".":""),100)}
+var got=Object.keys(DATA).length;if(!got)throw new Error(lastErr||"No data came back");fillDates();status("Ready: "+got+" stocks, "+DAYS.length+" trading days ("+dstr(DAYS[0])+" to "+dstr(DAYS[DAYS.length-1])+"), "+GAPS+" missing 5-minute bars filled in. "+(got<syms.length?(syms.length-got)+" stocks had no data and were skipped"+(lastErr?" ("+lastErr+")":"")+".":""),100)}
 catch(e){status("Could not load: "+e.message,0)}$("ld").disabled=false}
 function sumv(d,a,b){return d.cs[b]-(a>0?d.cs[a-1]:0)}
 function rvol(S,di,k,w){var d=S.days[S.order[di]];if(k-w+1<0)return null;var cur=sumv(d,k-w+1,k),xs=[];
@@ -133,13 +146,17 @@ function sectors(M){var g={};M.forEach(function(m){if(m.sec!="Other")(g[m.sec]=g
 return Object.keys(g).filter(function(k){return g[k].length>=3}).map(function(k){return{n:k,v:g[k].reduce(function(a,b){return a+b},0)/g[k].length,c:g[k].length}}).sort(function(a,b){return b.v-a.v})}
 function scan(dk,tScan){var delay=$("dl").checked,M=[];SYMS.forEach(function(s){var m=metrics(s,dk,tScan,delay);if(m)M.push(m)});return M}
 function tod(id){var v=$(id).value.split(":");return Math.max(33300+300,Math.min(52200,(+v[0])*3600+(+v[1])*60))}
+function filt(m){var ft=$("ft").value,mt=$("fm").value,mv=parseFloat($("fv").value),t=[m.t3h,m.t1h,m.t15,m.t5].filter(function(x){return x!=null}),tOK=null,rOK=null;
+if(ft)tOK=t.length>=2&&(ft=="pos"?t.every(function(x){return x>0}):ft=="neg"?t.every(function(x){return x<0}):m.ag==m.av);
+if(mv>0){var a=mt=="any"?[m.r5,m.r15,m.r30,m.r60,m.rd]:[m[mt]];rOK=a.some(function(x){return x!=null&&x>=mv})}
+if(tOK==null&&rOK==null)return true;if(tOK==null)return rOK;if(rOK==null)return tOK;return $("fc").value=="and"?(tOK&&rOK):(tOK||rOK)}
 function replay(){if(!DAYS.length){$("rout").textContent="Load data first.";return}var dk=+$("rd").value,t=tod("rt"),M=scan(dk,t);
 if(!M.length){$("rout").textContent="No data for that date and time. With the 15 minute delay switched on, the first bar (9:15 to 9:20) is only available from 09:35.";return}
 var up=M.filter(function(m){return m.chg>0}).length,dn=M.filter(function(m){return m.chg<0}).length,sc=sectors(M);
-M.sort(function(a,b){return (b.r15==null?-1:b.r15)-(a.r15==null?-1:a.r15)});
+M.sort(function(a,b){return (b.r15==null?-1:b.r15)-(a.r15==null?-1:a.r15)});var F=M.filter(filt);
 var h='<div class="cards"><div><small>Date and scan time</small><b>'+dstr(dk)+" "+hm(t)+'</b></div><div><small>Advancing / declining</small><b><span class="up">'+up+'</span> / <span class="dn">'+dn+'</span></b></div><div><small>Best sector</small><b>'+(sc[0]?esc(sc[0].n)+" "+p2(sc[0].v):"–")+'</b></div><div><small>Weakest sector</small><b>'+(sc.length?esc(sc[sc.length-1].n)+" "+p2(sc[sc.length-1].v):"–")+"</b></div></div>";
-h+='<div class="tw"><table><thead><tr><th>Stock</th><th class="l">Sector</th><th>Price</th><th>vs prev close</th><th>vs open</th><th>3H</th><th>1H</th><th>15m</th><th>5m</th><th>Agree</th><th>RVol 5m</th><th>15m</th><th>30m</th><th>1H</th><th>Day</th><th class="l">What happened next</th></tr></thead><tbody>'+M.slice(0,300).map(function(m){var dir=m.chg>=0?1:-1,s=sim(m,dir);
-return"<tr><td><b>"+esc(m.sym)+'</b></td><td class="l">'+esc(m.sec)+"</td><td>"+f2(m.px)+"</td>"+tc(m.chg)+tc(m.fo)+tc(m.t3h)+tc(m.t1h)+tc(m.t15)+tc(m.t5)+'<td class="'+(dir>0?"up":"dn")+'">'+(dir>0?"▲ ":"▼ ")+m.ag+"/"+m.av+"</td>"+rvc(m.r5)+rvc(m.r15)+rvc(m.r30)+rvc(m.r60)+rvc(m.rd)+'<td class="l"><span class="'+(s.R>0?"up":"dn")+'">'+(dir>0?"Long ":"Short ")+s.res+" "+(s.R>0?"+":"")+s.R.toFixed(2)+"R</span> <span class=\"mu\">at "+hm(s.xt)+"</span></td></tr>"}).join("")+"</tbody></table></div><div class=\"mu\" style=\"margin-top:6px\">Tap any column heading to sort. “What happened next” follows each stock in the direction of its move, using the trade settings above.</div>";
+h+='<div class="tw"><table><thead><tr><th>Stock</th><th class="l">Sector</th><th>Price</th><th>vs prev close</th><th>vs open</th><th>3H</th><th>1H</th><th>15m</th><th>5m</th><th>Agree</th><th>RVol 5m</th><th>15m</th><th>30m</th><th>1H</th><th>Day</th><th class="l">What happened next</th></tr></thead><tbody>'+F.slice(0,300).map(function(m){var dir=m.chg>=0?1:-1,s=sim(m,dir);
+return"<tr><td><b>"+esc(m.sym)+'</b></td><td class="l">'+esc(m.sec)+"</td><td>"+f2(m.px)+"</td>"+tc(m.chg)+tc(m.fo)+tc(m.t3h)+tc(m.t1h)+tc(m.t15)+tc(m.t5)+'<td class="'+(dir>0?"up":"dn")+'">'+(dir>0?"▲ ":"▼ ")+m.ag+"/"+m.av+"</td>"+rvc(m.r5)+rvc(m.r15)+rvc(m.r30)+rvc(m.r60)+rvc(m.rd)+'<td class="l"><span class="'+(s.R>0?"up":"dn")+'">'+(dir>0?"Long ":"Short ")+s.res+" "+(s.R>0?"+":"")+s.R.toFixed(2)+"R</span> <span class=\"mu\">at "+hm(s.xt)+"</span></td></tr>"}).join("")+"</tbody></table></div><div class=\"mu\" style=\"margin-top:6px\">Showing "+F.length+" of "+M.length+" stocks. Tap any column heading to sort. “What happened next” follows each stock in the direction of its move, using the trade settings above.</div>";
 var vis=t-($("dl").checked?900:0),need=[["5m trend",33300+600],["15m trend",33300+1200],["RVol 15m",33300+1800],["RVol 30m",33300+2100+600],["1H trend and RVol 1H",33300+3900],["3H trend",33300+11100]],late=need.filter(function(x){return vis<x[1]+0});
 h+=late.length?'<div class="mu" style="margin-top:4px">The scanner can see data only up to '+hm(vis)+' at this time, so these show “–” yet: '+late.map(function(x){return x[0]+" (from "+hm(x[1]+($("dl").checked?900:0))+")"}).join(", ")+". Pick a later scan time, or untick the 15 minute delay.</div>":"";
 $("rout").innerHTML=h}
@@ -147,9 +164,8 @@ function backtest(){if(!DAYS.length){$("bout").textContent="Load data first.";re
 var f=+$("bf").value,to=+$("bto").value,t=tod("bt1"),key=$("bm").value,minV=+$("bv").value||0,minC=+$("bc").value||0,N=+$("bn").value||2,K=+$("bk").value||0,dirs=$("bd").value,all=$("bcf").checked,trades=[],perDay=[];
 DAYS.filter(function(k){return k>=f&&k<=to}).forEach(function(dk){var M=scan(dk,t);if(!M.length)return;var sc=sectors(M),top={},bot={};
 if(K>0){sc.slice(0,K).forEach(function(x){top[x.n]=1});sc.slice(-K).forEach(function(x){bot[x.n]=1})}
-var C=M.filter(function(m){var dir=m.chg>=0?1:-1;if(Math.abs(m.chg)<minC)return false;if(dirs=="long"&&dir<0||dirs=="short"&&dir>0)return false;if(m[key]==null||m[key]<minV)return false;
-if(all&&(m.av<2||m.ag<m.av))return false;if(K>0){if(dir>0&&!top[m.sec])return false;if(dir<0&&!bot[m.sec])return false}return true});
-C.sort(function(a,b){return b[key]-a[key]});var pk=C.slice(0,N);
+var C=M.filter(function(m){var dir=m.chg>=0?1:-1;if(Math.abs(m.chg)<minC)return false;if(dirs=="long"&&dir<0||dirs=="short"&&dir>0)return false;var rOK=minV>0?(m[key]!=null&&m[key]>=minV):null,tOK=all?(m.av>=2&&m.ag==m.av):null;if(rOK!=null||tOK!=null){var ok=tOK==null?rOK:rOK==null?tOK:($("bmt").value=="or"?(rOK||tOK):(rOK&&tOK));if(!ok)return false}if(K>0){if(dir>0&&!top[m.sec])return false;if(dir<0&&!bot[m.sec])return false}return true});
+C.sort(function(a,b){return (b[key]||0)-(a[key]||0)});var pk=C.slice(0,N);
 perDay.push({d:dk,n:M.length,c:C.length,k:pk.length,best:sc[0]?sc[0].n:"–"});
 pk.forEach(function(m){var dir=m.chg>=0?1:-1,s=sim(m,dir);trades.push({d:dk,sym:m.sym,sec:m.sec,dir:dir,rv:m[key],chg:m.chg,s:s})})});
 CUR=trades;var h="";
